@@ -1,0 +1,7 @@
+atlas_org_id     = "000000000000000000000000"
+aws_region       = "eu-central-1"
+account_a_id     = "111111111111"
+account_b_id     = "222222222222"
+deploy_role_name = "OrganizationAccountAccessRole"
+project_a_name   = "project-a"
+project_b_name   = "project-b"
