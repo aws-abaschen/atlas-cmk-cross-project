@@ -23,7 +23,7 @@ module "project_b" {
 }
 
 # Cross-project restore: Atlas uses the TARGET project's role to read the
-# SOURCE snapshot key. Each role gets DescribeKey + Decrypt on the peer key.
+# SOURCE snapshot key. Each role gets DescribeKey + Encrypt + Decrypt on the peer key.
 # Cross-account KMS needs both a resource-side grant and an IAM policy.
 
 # B -> A restore: role A on key B.
@@ -32,7 +32,7 @@ resource "aws_kms_grant" "role_a_on_key_b" {
   name              = "atlas-restore-${var.project_a_name}"
   key_id            = module.project_b.kms_key_arn
   grantee_principal = module.project_a.atlas_role_arn
-  operations        = ["Decrypt", "DescribeKey"]
+  operations        = ["Encrypt", "Decrypt", "DescribeKey"]
 }
 
 resource "aws_iam_role_policy" "role_a_on_key_b" {
@@ -44,7 +44,7 @@ resource "aws_iam_role_policy" "role_a_on_key_b" {
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["kms:Decrypt", "kms:DescribeKey"]
+      Action   = ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"]
       Resource = module.project_b.kms_key_arn
     }]
   })
@@ -56,7 +56,7 @@ resource "aws_kms_grant" "role_b_on_key_a" {
   name              = "atlas-restore-${var.project_b_name}"
   key_id            = module.project_a.kms_key_arn
   grantee_principal = module.project_b.atlas_role_arn
-  operations        = ["Decrypt", "DescribeKey"]
+  operations        = ["Encrypt", "Decrypt", "DescribeKey"]
 }
 
 resource "aws_iam_role_policy" "role_b_on_key_a" {
@@ -68,7 +68,7 @@ resource "aws_iam_role_policy" "role_b_on_key_a" {
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["kms:Decrypt", "kms:DescribeKey"]
+      Action   = ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"]
       Resource = module.project_a.kms_key_arn
     }]
   })

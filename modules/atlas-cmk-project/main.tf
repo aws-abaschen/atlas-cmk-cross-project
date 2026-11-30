@@ -103,7 +103,7 @@ resource "mongodbatlas_encryption_at_rest" "this" {
 
   aws_kms_config {
     enabled                = true
-    customer_master_key_id = aws_kms_key.atlas.key_id
+    customer_master_key_id = aws_kms_key.atlas.arn
     region                 = local.atlas_region
     role_id                = mongodbatlas_cloud_provider_access_authorization.this.role_id
   }

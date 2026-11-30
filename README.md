@@ -1,31 +1,100 @@
 # atlas-cmk-cross-project
 
-Two AWS accounts, two Atlas projects, each encrypted at rest with its own CMK.
-Snapshots can be restored across projects in both directions.
+Restore a MongoDB Atlas snapshot from one project into another when each project is encrypted at rest with **its own
+customer managed key (CMK), in its own AWS account**.
 
-## What it creates
+| | Account A (source) | Account B (target) |
+| --- | --- | --- |
+| Atlas project | `project-a`, owns the snapshot | `project-b`, owns the cluster you restore into |
+| KMS key | key A | key B |
+| IAM role trusted by Atlas | role A | role B |
 
-Per project (`modules/atlas-cmk-project`):
+During the restore, Atlas uses **role B on key A**. Tested from A to B and from B to A on 2026-12-01 (MongoDB 9.0.7,
+M10, `eu-west-1`).
 
-- Atlas project
-- IAM role trusted by Atlas (cloud provider access)
-- KMS CMK used for Atlas encryption at rest
-- Optional M10+ cluster with backups and `encryption_at_rest_provider = "AWS"`
+## What each account needs
 
-Cross-project (root `main.tf`):
+### Account A (source)
 
-- KMS grant on key B for role A, and on key A for role B (`Decrypt`, `DescribeKey`)
-- Matching IAM policies on each role
+| # | Piece | Why |
+| --- | --- | --- |
+| A1 | KMS key A. Key policy: `kms:*` for the account root, and `Encrypt`, `Decrypt`, `DescribeKey` for role A | Encrypts cluster A and its snapshots |
+| A2 | Role A, trusted by the Atlas AWS account with Atlas's external ID | Atlas assumes it for project A |
+| A3 | IAM policy on role A: `kms:Encrypt`, `kms:Decrypt`, `kms:DescribeKey` on key A | Normal encryption at rest |
+| A4 | Atlas project A: encryption at rest with key A **by ARN** and role A | The snapshot records this identifier |
+| **A5** | **KMS grant on key A to role B: `Encrypt`, `Decrypt`, `DescribeKey`** | Resource side of the cross-account access |
 
-Atlas uses the **target** project's role to read the **source** snapshot key.
-Without these grants, the restore fails on `kms:DescribeKey`.
+### Account B (target)
+
+| # | Piece | Why |
+| --- | --- | --- |
+| B1 | KMS key B. Key policy: `kms:*` for the account root, and `Encrypt`, `Decrypt`, `DescribeKey` for role B | Encrypts cluster B |
+| B2 | Role B, trusted by the Atlas AWS account with Atlas's external ID | Atlas assumes it for project B |
+| B3 | IAM policy on role B: `kms:Encrypt`, `kms:Decrypt`, `kms:DescribeKey` on key B | Normal encryption at rest |
+| B4 | Atlas project B: encryption at rest with key B **by ARN** and role B | The target must use the same encryption provider |
+| B5 | Cluster B, M10 or larger, `encryption_at_rest_provider = "AWS"` | Restore target; the restore replaces its data |
+| **B6** | **IAM policy on role B: `kms:Encrypt`, `kms:Decrypt`, `kms:DescribeKey` on key A's ARN** | Identity side of the cross-account access |
+
+A1–A4 and B1–B5 are ordinary Atlas encryption at rest ([`modules/atlas-cmk-project`](modules/atlas-cmk-project)).
+**A5 and B6 are what makes the cross-project restore work** (root [`main.tf`](main.tf)). This repository sets up both;
+the grant and the policy were not tested separately.
+
+### A5 and B6 in Terraform
+
+```hcl
+# Account A: let role B use key A.
+resource "aws_kms_grant" "role_b_on_key_a" {
+  provider          = aws.a
+  name              = "atlas-restore-project-b"
+  key_id            = module.project_a.kms_key_arn
+  grantee_principal = module.project_b.atlas_role_arn
+  operations        = ["Encrypt", "Decrypt", "DescribeKey"]
+}
+
+# Account B: let role B call KMS on key A.
+resource "aws_iam_role_policy" "role_b_on_key_a" {
+  provider = aws.b
+  name     = "atlas-restore-from-project-a"
+  role     = module.project_b.atlas_role_name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"]
+      Resource = module.project_a.kms_key_arn
+    }]
+  })
+}
+```
+
+The repository also creates the mirror pair (`role_a_on_key_b`) for restores from B to A. If you only restore from A to
+B, delete those two resources. That reduced setup has not been run, but the A to B restore only used role B on key A.
+
+## Two things that are easy to get wrong
+
+Both fail with the same Atlas error, before any data moves:
+
+```
+400 INVALID_SNAPSHOT_RESTORE_ENCRYPTION
+Encryption settings of target cluster and source snapshot are different.
+```
+
+1. **Give Atlas the key ARN, not the key ID.** With a bare ID, role B looks for key A in account B:
+   `DescribeKey` → `NotFoundException: Key 'arn:aws:kms:eu-west-1:<account B>:key/<key A id>' does not exist`.
+   In Terraform: `customer_master_key_id = aws_kms_key.atlas.arn`. Snapshots keep the identifier they were taken with,
+   so take a new one after changing it.
+2. **Allow `Encrypt` as well as `Decrypt` and `DescribeKey`.** Before accepting the restore, Atlas calls
+   `DescribeKey` and `Encrypt` on key A as role B. Without `Encrypt`: `AccessDenied … not authorized to perform: kms:Encrypt`.
+
+To see which one you have, open CloudTrail **in account B** and filter on event source `kms.amazonaws.com` and role B.
 
 ## Requirements
 
-- Both CMKs in the same region.
-- Target cluster M10+ with encryption at rest enabled.
+- Both keys in the same region (an Atlas rule).
+- Target cluster M10 or larger, with encryption at rest from the same provider (AWS).
 - Project Owner on the target project to run the restore.
-- Source key must stay enabled.
+- The source key must stay enabled for as long as you want to restore its snapshots.
+- A payment method on the Atlas organization, otherwise cluster creation fails with HTTP 402.
 
 ## Usage
 
@@ -38,3 +107,28 @@ cp terraform.tfvars.example terraform.tfvars
 terraform init
 terraform apply
 ```
+
+### Run the restore
+
+`terraform apply` does not restore anything. With a bearer token for the Atlas API in `$TOKEN`:
+
+```sh
+API=https://cloud.mongodb.com/api/atlas/v2
+H="Accept: application/vnd.atlas.2024-08-05+json"
+
+# 1. Snapshot cluster A. Wait until its status is "completed".
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "$H" -H "Content-Type: application/vnd.atlas.2024-08-05+json" \
+  "$API/groups/$PROJECT_A/clusters/project-a/backup/snapshots" -d '{"description":"cross-project","retentionInDays":1}'
+
+# 2. Restore it into cluster B. This replaces the data in cluster B.
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "$H" -H "Content-Type: application/vnd.atlas.2024-08-05+json" \
+  "$API/groups/$PROJECT_A/clusters/project-a/backup/restoreJobs" \
+  -d "{\"deliveryType\":\"automated\",\"snapshotId\":\"$SNAPSHOT\",\"targetClusterName\":\"project-b\",\"targetGroupId\":\"$PROJECT_B\"}"
+```
+
+The job is done when `finishedAt` is set and `failed` is `false`.
+
+## Clean up
+
+`terraform destroy` removes the clusters and schedules both keys for deletion. Snapshots taken with a deleted key can
+no longer be restored.
