@@ -88,6 +88,48 @@ Encryption settings of target cluster and source snapshot are different.
 
 To see which one you have, open CloudTrail **in account B** and filter on event source `kms.amazonaws.com` and role B.
 
+## Accounts without internet access
+
+Tested from A to B on 2026-12-01, with both accounts limited to a VPC without internet or NAT gateway and interface
+endpoints for KMS and STS.
+
+```hcl
+require_private_networking = true
+```
+
+Atlas then reaches KMS over AWS PrivateLink. It uses **its own** interface endpoints, one per Atlas project, in AWS
+accounts owned by Atlas. Endpoints in your VPCs serve your own workloads; Atlas does not use them.
+
+### Lock the keys to endpoints
+
+With these variables set, a key denies `Encrypt`, `Decrypt`, `ReEncrypt*` and `GenerateDataKey*` unless the call comes
+through a listed endpoint (`aws:SourceVpce`). Calls from the internet are denied too, for administrators as well.
+
+```hcl
+key_a_allowed_vpce_ids = [
+  "vpce-<Atlas endpoint of project A>",
+  "vpce-<Atlas endpoint of project B>", # required for A to B restores
+  "vpce-<your KMS endpoint in account A>",
+]
+key_b_allowed_vpce_ids = [
+  "vpce-<Atlas endpoint of project B>",
+  "vpce-<your KMS endpoint in account B>",
+]
+```
+
+Role B uses key A through **project B's** endpoint. Without it on key A, the restore fails with
+`INVALID_SNAPSHOT_RESTORE_ENCRYPTION`. For restores from B to A, add project A's endpoint to key B (not tested with the lock).
+
+Two applies are needed: apply with `require_private_networking`, read each Atlas endpoint ID from `vpcEndpointId` on a KMS
+event in that account's CloudTrail, then set the lists. A list that misses an endpoint Atlas uses cuts Atlas off from
+the key, so try it on a test project first.
+
+### What stays public
+
+Atlas's `AssumeRole` calls on role A and role B came over the internet to STS in `us-east-1`, from an AWS account owned
+by Atlas. Requiring a VPC endpoint for them, in the trust policy or with an SCP or RCP, should therefore block Atlas
+(not tested).
+
 ## Requirements
 
 - Both keys in the same region (an Atlas rule).

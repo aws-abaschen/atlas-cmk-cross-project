@@ -30,3 +30,15 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "require_private_networking" {
+  description = "Have Atlas reach KMS over AWS PrivateLink."
+  type        = bool
+  default     = false
+}
+
+variable "allowed_vpce_ids" {
+  description = "When set, the key refuses cryptographic calls that do not come through one of these interface endpoints."
+  type        = list(string)
+  default     = []
+}

@@ -60,6 +60,30 @@ data "aws_iam_policy_document" "key" {
       identifiers = [aws_iam_role.atlas.arn]
     }
   }
+
+  # Optional: cryptographic calls only through these interface endpoints.
+  # aws:SourceVpce is absent on calls from the internet, so those are denied too.
+  dynamic "statement" {
+    for_each = length(var.allowed_vpce_ids) > 0 ? [1] : []
+
+    content {
+      sid       = "OnlyThroughVpcEndpoints"
+      effect    = "Deny"
+      actions   = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*"]
+      resources = ["*"]
+
+      principals {
+        type        = "AWS"
+        identifiers = ["*"]
+      }
+
+      condition {
+        test     = "StringNotEquals"
+        variable = "aws:SourceVpce"
+        values   = var.allowed_vpce_ids
+      }
+    }
+  }
 }
 
 resource "aws_kms_key" "atlas" {
@@ -102,11 +126,21 @@ resource "mongodbatlas_encryption_at_rest" "this" {
   project_id = mongodbatlas_project.this.id
 
   aws_kms_config {
-    enabled                = true
-    customer_master_key_id = aws_kms_key.atlas.arn
-    region                 = local.atlas_region
-    role_id                = mongodbatlas_cloud_provider_access_authorization.this.role_id
+    enabled                    = true
+    customer_master_key_id     = aws_kms_key.atlas.arn
+    region                     = local.atlas_region
+    role_id                    = mongodbatlas_cloud_provider_access_authorization.this.role_id
+    require_private_networking = var.require_private_networking
   }
+}
+
+# Atlas reaches KMS over AWS PrivateLink instead of the public endpoint.
+resource "mongodbatlas_encryption_at_rest_private_endpoint" "this" {
+  count = var.require_private_networking ? 1 : 0
+
+  project_id     = mongodbatlas_encryption_at_rest.this.project_id
+  cloud_provider = "AWS"
+  region_name    = local.atlas_region
 }
 
 resource "mongodbatlas_advanced_cluster" "this" {
@@ -130,5 +164,8 @@ resource "mongodbatlas_advanced_cluster" "this" {
     }]
   }]
 
-  depends_on = [mongodbatlas_encryption_at_rest.this]
+  depends_on = [
+    mongodbatlas_encryption_at_rest.this,
+    mongodbatlas_encryption_at_rest_private_endpoint.this,
+  ]
 }

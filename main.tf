@@ -2,24 +2,28 @@ module "project_a" {
   source    = "./modules/atlas-cmk-project"
   providers = { aws = aws.a }
 
-  name                  = var.project_a_name
-  atlas_org_id          = var.atlas_org_id
-  aws_region            = var.aws_region
-  create_cluster        = var.create_clusters
-  cluster_instance_size = var.cluster_instance_size
-  tags                  = var.tags
+  name                       = var.project_a_name
+  atlas_org_id               = var.atlas_org_id
+  aws_region                 = var.aws_region
+  create_cluster             = var.create_clusters
+  cluster_instance_size      = var.cluster_instance_size
+  require_private_networking = var.require_private_networking
+  allowed_vpce_ids           = var.key_a_allowed_vpce_ids
+  tags                       = var.tags
 }
 
 module "project_b" {
   source    = "./modules/atlas-cmk-project"
   providers = { aws = aws.b }
 
-  name                  = var.project_b_name
-  atlas_org_id          = var.atlas_org_id
-  aws_region            = var.aws_region
-  create_cluster        = var.create_clusters
-  cluster_instance_size = var.cluster_instance_size
-  tags                  = var.tags
+  name                       = var.project_b_name
+  atlas_org_id               = var.atlas_org_id
+  aws_region                 = var.aws_region
+  create_cluster             = var.create_clusters
+  cluster_instance_size      = var.cluster_instance_size
+  require_private_networking = var.require_private_networking
+  allowed_vpce_ids           = var.key_b_allowed_vpce_ids
+  tags                       = var.tags
 }
 
 # Cross-project restore: Atlas uses the TARGET project's role to read the

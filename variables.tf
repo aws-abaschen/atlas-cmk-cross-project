@@ -49,3 +49,21 @@ variable "tags" {
   type    = map(string)
   default = { ManagedBy = "terraform" }
 }
+
+variable "require_private_networking" {
+  description = "Have Atlas reach KMS over AWS PrivateLink."
+  type        = bool
+  default     = false
+}
+
+variable "key_a_allowed_vpce_ids" {
+  description = "Interface endpoints allowed on key A. Must include project B's Atlas KMS endpoint for A to B restores."
+  type        = list(string)
+  default     = []
+}
+
+variable "key_b_allowed_vpce_ids" {
+  description = "Interface endpoints allowed on key B."
+  type        = list(string)
+  default     = []
+}
